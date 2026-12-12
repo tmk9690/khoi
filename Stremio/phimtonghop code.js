@@ -1,10 +1,10 @@
 // ============================================================================
-// PHIM TỔNG HỢP - Stremio / Nuvio Addon (Cloudflare Worker) v1.0.3
+// PHIM TỔNG HỢP - Stremio / Nuvio Addon (Cloudflare Worker) v1.0.4
 // Màn hình chính: KKPhim. Tìm kiếm + link xem: KKPhim, VSMOV, NguonC.
 // ============================================================================
 
 const ADDON_ID = "org.khoi.phimtonghop";
-const ADDON_VERSION = "1.0.3";
+const ADDON_VERSION = "1.0.4";
 const ADDON_NAME = "Phim Tổng Hợp";
 
 const KK_API = "https://phimapi.com";
@@ -345,7 +345,7 @@ async function handleStream(src, slug, episode, sources, base) {
 }
 
 // ----------------------------------------------------------------------------
-// KKPhim: lấy m3u8 + lọc quảng cáo
+// KKPhim: lấy m3u8 (không lọc quảng cáo)
 // ----------------------------------------------------------------------------
 async function extractM3u8FromEmbed(embed) {
   if (!embed) return null;
@@ -356,149 +356,18 @@ async function extractM3u8FromEmbed(embed) {
   return html.match(/https?:\/\/[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*/)?.[0] || null;
 }
 
-// Mẫu URL quảng cáo (giống add-on Kodi)
-const KK_AD_RE = /convertv\d*\/|\/v\d+\/.*segment_|segment_\d{4}/i;
-const KK_MAX_REMOVED = 0.35; // cắt quá tỷ lệ này => nghi nhận diện sai, giữ nguyên
-
-// Bộ header thử lần lượt khi tải playlist
-const KK_HEADERS = [
-  { Referer: "https://player.phimapi.com/", Origin: "https://player.phimapi.com" },
-  { Referer: "https://kkphim.com/" },
-  {},
-];
-
-async function kkFetch(url) {
-  const log = [];
-  // CDN trả 404 lúc được lúc không với Cloudflare => thử nhiều vòng
-  for (let round = 0; round < 4; round++) {
-    if (round) await new Promise((r) => setTimeout(r, 400 * round));
-    const u = new URL(url);
-    if (round) u.searchParams.set("_", `${Date.now()}${round}`); // tránh dính bản 404 bị cache
-    for (const headers of KK_HEADERS) {
-      try {
-        const res = await request(u.href, { headers, signal: AbortSignal.timeout(5000) });
-        const body = await res.text();
-        if (res.ok && body.includes("#EXTM3U")) return { body, base: res.url || url };
-        log.push(res.status);
-      } catch (e) { log.push(e?.name || "error"); }
-    }
-  }
-  throw new Error(`Không tải được ${new URL(url).pathname} (${log.join(",")})`);
-}
-
-function kkClean(body, base) {
-  // Chỉ lọc playlist VOD hoàn chỉnh; live playlist phải phát nguyên bản.
-  if (!body.includes('#EXT-X-ENDLIST')) throw new Error('Playlist không có ENDLIST (có thể là live), bỏ qua lọc');
-
-  const abs = (u) => new URL(u, base).href;
-  const fix = (t) => t.replace(/URI="([^"]+)"/g, (_, u) => `URI="${abs(u)}"`);
-  const headerRe = /^#(EXTM3U|EXT-X-VERSION|EXT-X-TARGETDURATION|EXT-X-MEDIA-SEQUENCE|EXT-X-DISCONTINUITY-SEQUENCE|EXT-X-PLAYLIST-TYPE|EXT-X-ALLOW-CACHE|EXT-X-INDEPENDENT-SEGMENTS)/;
-  const adRe = /convertv\d*\/|\/v\d+\/.*segment_|segment_\d{4}/i;
-  const MAX_AD_BLOCK_SECONDS = 150;
-  const MAX_BLOCK_VS_MAIN = 0.2;
-  const MAX_REMOVED_RATIO = 0.35;
-
-  // Chữ ký segment: host + thư mục + dạng tên file sau khi chuẩn hóa ID/số.
-  const signature = (uri) => {
-    const u = new URL(uri);
-    const parts = u.pathname.split('/');
-    const filename = parts.pop() || '';
-    const directory = parts.join('/');
-    const normalize = (v) => v.replace(/[0-9a-f]{16,}/gi, 'H').replace(/\d+/g, '#');
-    return `${u.host.toLowerCase()}|${normalize(directory)}|${normalize(filename)}`;
-  };
-
-  const header = [], entries = [];
-  let pending = [], tail = [];
-  for (const raw of body.split(/\r?\n/)) {
-    const line = raw.trim();
-    if (!line) continue;
-    if (line.startsWith('#')) {
-      if (!entries.length && headerRe.test(line)) header.push(line);
-      else pending.push(line);
-      continue;
-    }
-    const uri = abs(line);
-    let dur = 0;
-    for (const tag of pending) {
-      if (tag.startsWith('#EXTINF')) {
-        const m = tag.match(/^#EXTINF:([\d.]+)/);
-        dur = m ? Number.parseFloat(m[1]) || 0 : 0;
-      }
-    }
-    const disc = pending.some((tag) => tag.startsWith('#EXT-X-DISCONTINUITY') && !tag.startsWith('#EXT-X-DISCONTINUITY-SEQUENCE'));
-    entries.push({ tags: pending, uri, dur, disc, sig: signature(uri), ad: false });
-    pending = [];
-  }
-  tail = pending;
-
-  if (!entries.length) throw new Error('Playlist không có segment media');
-
-  // (a) Nhận diện các URL quảng cáo đã biết.
-  const total = entries.reduce((n, e) => n + (e.dur || 1), 0);
-  const known = entries.filter((e) => adRe.test(new URL(e.uri).pathname));
-  const knownTime = known.reduce((n, e) => n + (e.dur || 1), 0);
-  if (knownTime / total <= MAX_REMOVED_RATIO) known.forEach((e) => { e.ad = true; });
-
-  // (b) Nhận diện khối ngắn có chữ ký khác luồng phim chính.
-  const blocks = [];
-  entries.forEach((e, i) => {
-    const prev = blocks.length ? entries[blocks[blocks.length - 1][blocks[blocks.length - 1].length - 1]] : null;
-    if (!blocks.length || e.disc || prev.sig !== e.sig) blocks.push([i]);
-    else blocks[blocks.length - 1].push(i);
-  });
-
-  const sigTime = new Map();
-  for (const e of entries) {
-    if (!e.ad) sigTime.set(e.sig, (sigTime.get(e.sig) || 0) + (e.dur || 1));
-  }
-  if (sigTime.size && blocks.length > 1) {
-    let mainSig = null, mainTime = -1;
-    for (const [sig, duration] of sigTime) {
-      if (duration > mainTime) { mainSig = sig; mainTime = duration; }
-    }
-    for (const block of blocks) {
-      const segmentBlock = block.map((i) => entries[i]);
-      if (segmentBlock.every((e) => e.ad)) continue;
-      const duration = segmentBlock.reduce((n, e) => n + (e.dur || 1), 0);
-      const foreign = segmentBlock.every((e) => e.sig !== mainSig);
-      if (foreign && duration <= MAX_AD_BLOCK_SECONDS && duration < mainTime * MAX_BLOCK_VS_MAIN) {
-        segmentBlock.forEach((e) => { e.ad = true; });
-      }
-    }
-  }
-
-  let removed = entries.reduce((n, e) => n + (e.ad ? (e.dur || 1) : 0), 0);
-  if (removed / total > MAX_REMOVED_RATIO) {
-    entries.forEach((e) => { e.ad = false; });
-    removed = 0;
-  }
-  const removedCount = entries.filter((e) => e.ad).length;
-  if (!removedCount) return body; // Không đủ bằng chứng quảng cáo: giữ playlist gốc.
-
-  const out = header.map(fix);
-  if (!out.length || !out[0].startsWith('#EXTM3U')) out.unshift('#EXTM3U');
-  let afterAd = false, emitted = 0;
-  for (const e of entries) {
-    if (e.ad) { afterAd = true; continue; }
-    let tags = e.tags;
-    if (afterAd) {
-      tags = tags.filter((t) => t.startsWith('#EXT-X-DISCONTINUITY-SEQUENCE') ||
-        !(t.startsWith('#EXT-X-DISCONTINUITY') || t.startsWith('#EXT-X-KEY:METHOD=NONE')));
-      if (emitted > 0) tags = ['#EXT-X-DISCONTINUITY', ...tags];
-      afterAd = false;
-    }
-    out.push(...tags.map(fix), e.uri);
-    emitted++;
-  }
-  out.push(...tail.map(fix));
-  if (!out.some((line) => line.startsWith('#EXT-X-ENDLIST'))) out.push('#EXT-X-ENDLIST');
-  return out.join('\n') + '\n';
-}
-
 async function kkProxy(target, depth = 0) {
   try {
-    const { body, base } = await kkFetch(target);
+    const res = await request(target, {
+      headers: { Referer: "https://player.phimapi.com/", Origin: "https://player.phimapi.com" },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const body = await res.text();
+    const base = res.url || target;
+    if (!body.includes("#EXTM3U")) throw new Error("Not a playlist");
+
+    // Playlist master: chọn stream có BANDWIDTH cao nhất
     if (depth < 3 && body.includes("#EXT-X-STREAM-INF")) {
       const lines = body.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
       let best = null, bandwidth = -1;
@@ -509,11 +378,27 @@ async function kkProxy(target, depth = 0) {
       });
       if (best) return kkProxy(new URL(best, base).href, depth + 1);
     }
-    return m3u8Response(kkClean(body, base));
+
+    // Playlist media: rewrite URL tương đối thành tuyệt đối
+    const abs = (u) => new URL(u, base).href;
+    const out = body.split(/\r?\n/).map((line) => {
+      const s = line.trim();
+      if (!s) return line;
+      if (s.startsWith("#")) return s.replace(/URI="([^"]+)"/g, (_, u) => `URI="${abs(u)}"`);
+      return abs(s);
+    }).join("\n");
+    return m3u8Response(out + "\n");
   } catch (e) {
-    // Lỗi => phát link gốc (còn quảng cáo); xem lý do ở header X-AdFilter-Error
-    return new Response(null, { status: 302, headers: { ...CORS, Location: target, "Cache-Control": "no-store",
-      "X-AdFilter-Error": encodeURIComponent(String(e?.message || e)) } });
+    // Lỗi => phát link gốc (kèm quảng cáo); xem lý do ở header X-Proxy-Error
+    return new Response(null, {
+      status: 302,
+      headers: {
+        ...CORS,
+        Location: target,
+        "Cache-Control": "no-store",
+        "X-Proxy-Error": encodeURIComponent(String(e?.message || e)),
+      },
+    });
   }
 }
 
