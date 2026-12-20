@@ -1,11 +1,12 @@
 // ============================================================================
-// PHIM TỔNG HỢP - Stremio / Nuvio Addon (Cloudflare Worker) v1.0.3
+// PHIM TỔNG HỢP - Stremio / Nuvio Addon (Cloudflare Worker) v1.0.4
 // Màn hình chính: KKPhim. Tìm kiếm + link xem: KKPhim, VSMOV, NguonC.
 // v1.0.3: getJSON có retry + cache edge; meta dùng bản cache cũ khi nguồn lỗi.
+// v1.0.4: thêm danh mục Hồng Kông, Trung Quốc ra màn hình chính.
 // ============================================================================
 
 const ADDON_ID = "org.khoi.phimtonghop";
-const ADDON_VERSION = "1.0.3";
+const ADDON_VERSION = "1.0.4";
 const ADDON_NAME = "Phim Tổng Hợp";
 
 const KK_API = "https://phimapi.com";
@@ -22,6 +23,8 @@ const SOURCE_ORDER = ["kk", "vs", "nc"];
 const CATALOGS = [
   { key: "vn", name: "Việt Nam", type: "movie", path: "quoc-gia/viet-nam" },
   { key: "hq", name: "Hàn Quốc", type: "movie", path: "quoc-gia/han-quoc" },
+  { key: "hk", name: "Hồng Kông", type: "movie", path: "quoc-gia/hong-kong" },
+  { key: "tq", name: "Trung Quốc", type: "movie", path: "quoc-gia/trung-quoc" },
   { key: "hs", name: "Hình Sự", type: "movie", path: "the-loai/hinh-su" },
   { key: "le", name: "Phim Lẻ", type: "movie", path: "danh-sach/phim-le", genre: true },
   { key: "bo", name: "Phim Bộ", type: "series", path: "danh-sach/phim-bo", genre: true },
