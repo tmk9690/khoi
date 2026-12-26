@@ -1,0 +1,143 @@
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const CORS = { 'Access-Control-Allow-Origin': '*' };
+    const JSON_HEADERS = {
+      ...CORS,
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store'
+    };
+
+    if (!env || !env.STREAM_KV) {
+      return new Response('Lỗi cấu hình: Chưa gắn binding STREAM_KV vào Worker', { status: 500 });
+    }
+
+    async function getLibrary() {
+      const raw = await env.STREAM_KV.get('library');
+      return raw ? JSON.parse(raw) : {};
+    }
+
+    function extractEpisodeNumber(title) {
+      const match = (title || '').match(/(\d+)\s*$/);
+      return match ? parseInt(match[1], 10) : Number.MAX_SAFE_INTEGER;
+    }
+
+    function getSortedEpisodes(film) {
+      return [...(film.episodes || [])].sort((a, b) =>
+        extractEpisodeNumber(a.title) - extractEpisodeNumber(b.title)
+      );
+    }
+
+    // 1. Manifest: 1 catalog duy nhất
+    if (url.pathname === '/manifest.json') {
+      return Response.json({
+        id: 'com.you.vtvgo',
+        version: '1.1.0',
+        name: 'VTV GO',
+        description: 'Thư viện phát VTV GO',
+        resources: ['catalog', 'meta', 'stream'],
+        types: ['series'],
+        catalogs: [
+          {
+            type: 'series',
+            id: 'vtvgo_all',
+            name: 'VTV GO',
+            extra: [{ name: 'search', isRequired: false }]
+          }
+        ]
+      }, { headers: JSON_HEADERS });
+    }
+
+    // 2. Catalog: gom tất cả series vào 1 danh mục
+    if (url.pathname.startsWith('/catalog/')) {
+      try {
+        const lib = await getLibrary();
+        const search = url.searchParams.get('search')?.toLowerCase() || '';
+
+        let list = Object.keys(lib).map(slug => ({
+          id: slug,
+          type: 'series',
+          name: lib[slug].name || slug,
+          poster: lib[slug].poster,
+          description: lib[slug].name || slug
+        }));
+
+        if (search) {
+          list = list.filter(m => m.name.toLowerCase().includes(search));
+        }
+
+        return Response.json({ metas: list }, { headers: JSON_HEADERS });
+      } catch {
+        return Response.json({ metas: [] }, { headers: CORS });
+      }
+    }
+
+    // 3. Meta: chi tiết series + danh sách tập
+    if (url.pathname.startsWith('/meta/')) {
+      try {
+        const parts = url.pathname.split('/');
+        const idPart = decodeURIComponent(parts[3]?.replace('.json', '') || '');
+        const slug = idPart.split(':')[0];
+        const lib = await getLibrary();
+        const film = lib[slug];
+
+        if (!film) return Response.json({ meta: null }, { headers: CORS });
+
+        const sorted = getSortedEpisodes(film);
+
+        return Response.json({
+          meta: {
+            id: slug,
+            type: 'series',
+            name: film.name,
+            poster: film.poster,
+            description: film.name,
+            videos: sorted.map((ep, i) => ({
+              id: `${slug}:${i}`,
+              title: ep.title,
+              season: 1,
+              episode: i + 1
+            }))
+          }
+        }, { headers: JSON_HEADERS });
+      } catch {
+        return Response.json({ meta: null }, { headers: CORS });
+      }
+    }
+
+    // 4. Stream: trả link tập phim
+    if (url.pathname.startsWith('/stream/')) {
+      try {
+        const parts = url.pathname.split('/');
+        const idPart = decodeURIComponent(parts[3]?.replace('.json', '') || '');
+        const [slug, idxStr] = idPart.split(':');
+        const idx = parseInt(idxStr, 10);
+
+        const lib = await getLibrary();
+        const film = lib[slug];
+
+        if (!film || isNaN(idx)) {
+          return Response.json({ streams: [] }, { headers: CORS });
+        }
+
+        const sorted = getSortedEpisodes(film);
+        const ep = sorted[idx];
+
+        if (!ep) {
+          return Response.json({ streams: [] }, { headers: CORS });
+        }
+
+        return Response.json({
+          streams: [{
+            title: ep.title,
+            url: ep.url
+          }]
+        }, { headers: JSON_HEADERS });
+      } catch {
+        return Response.json({ streams: [] }, { headers: CORS });
+      }
+    }
+
+    return new Response('Not found', { status: 404, headers: CORS });
+  }
+}
