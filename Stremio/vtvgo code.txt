@@ -34,7 +34,7 @@ export default {
       );
     }
 
-    // ==================== PUBLIC API ====================
+    // ==================== PUBLIC API (CHO ADD-ON) ====================
 
     if (url.pathname === '/manifest.json') {
       return Response.json({
@@ -261,8 +261,8 @@ export default {
       if (!film) return Response.json({ error: 'Không tìm thấy phim' }, { headers: CORS });
 
       const eps = getSortedEpisodes(film);
-      // Test tối đa 40 link (dưới giới hạn 50 subrequest của Cloudflare)
-      const batch = eps.slice(0, 40);
+      const batch = eps.slice(0, 40); // Giới hạn 40 link (dưới 50 subrequest của Cloudflare Free)
+
       const results = await Promise.all(batch.map(async (ep) => {
         try {
           const controller = new AbortController();
@@ -341,6 +341,9 @@ export default {
   }
 };
 
+// ============================================================
+// GIAO DIỆN ADMIN
+// ============================================================
 function getAdminHTML() {
   return `<!DOCTYPE html>
 <html lang="vi"><head>
@@ -365,11 +368,18 @@ button:disabled{opacity:.4;cursor:not-allowed}
 .btn-test{background:#00897b;color:#fff;width:100%;margin-top:6px}
 .btn-sm{padding:8px 12px;font-size:13px}
 .film-card{background:#1c1c1c;border-radius:12px;padding:12px;margin-bottom:12px;border:1px solid #2a2a2a;position:relative}
-.film-header{display:flex;gap:10px;align-items:center;margin-bottom:10px}
+.film-header{display:flex;gap:10px;align-items:center;margin-bottom:10px;cursor:pointer;user-select:none}
+.film-header:active{opacity:0.7}
 .film-header img{width:50px;height:70px;object-fit:cover;border-radius:6px;flex-shrink:0}
 .film-info{flex:1;min-width:0}
 .film-info .name{font-weight:bold;font-size:15px;margin-bottom:2px}
 .film-info .slug{font-size:11px;color:#888;word-break:break-all}
+.chevron{font-size:18px;color:#666;transition:transform 0.2s;flex-shrink:0;padding:0 4px}
+.chevron.open{transform:rotate(90deg);color:#4fc3f7}
+.episode-list{margin-top:8px}
+.film-card.collapsed .episode-list{display:none}
+.film-card.collapsed .action-row{display:none}
+.film-card.collapsed .film-test-summary{display:none}
 .ep-row{display:flex;gap:6px;align-items:center;padding:8px;background:#252525;border-radius:8px;margin-top:6px;transition:background 0.2s}
 .ep-row.dead{background:#4a1515;border:1px solid #e53935}
 .ep-row.alive{background:#1a3d1a;border:1px solid #43a047}
@@ -397,11 +407,8 @@ button:disabled{opacity:.4;cursor:not-allowed}
 .toast.show{opacity:1}
 .order-badge{position:absolute;top:8px;right:8px;background:#333;color:#888;font-size:11px;padding:2px 8px;border-radius:10px}
 .batch-info{background:#0d47a1;padding:8px;border-radius:8px;font-size:13px;margin-top:6px}
-.test-summary{background:#0d47a1;padding:10px;border-radius:10px;margin:8px 0;font-size:13px;font-weight:bold;display:none}
-.test-summary.show{display:block}
-.test-summary.bad{background:#b71c1c}
-.test-summary.good{background:#1b5e20}
 .film-test-summary{background:#0d47a1;padding:8px;border-radius:8px;font-size:12px;margin-bottom:8px}
+.action-row{display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap}
 </style></head><body>
 
 <h1>📺 Quản lý VTV GO</h1>
@@ -475,8 +482,9 @@ if (KEY) localStorage.setItem('adminKey', KEY);
 if (!KEY) alert('Thiếu ?key=... trong URL');
 
 let FILMS = [];
-let TEST_RESULTS = {};     // { "slug::title": { ok, status, error } }
-let TEST_SUMMARIES = {};   // { slug: { total, alive, dead } }
+let TEST_RESULTS = {};
+let TEST_SUMMARIES = {};
+let EXPANDED = {};
 
 function switchTab(t) {
   document.getElementById('tab-films').classList.toggle('hidden', t !== 'films');
@@ -520,32 +528,40 @@ function renderSlugDropdowns() {
   document.getElementById('batchSlug').innerHTML = opts;
 }
 
+function toggleFilm(slug) {
+  EXPANDED[slug] = !EXPANDED[slug];
+  renderFilms();
+}
+
 function renderFilms() {
   const box = document.getElementById('filmList');
   if (!FILMS.length) { box.innerHTML = '<div class="empty">Chưa có phim nào</div>'; return; }
 
   box.innerHTML = FILMS.map((f, fi) => {
+    const isOpen = !!EXPANDED[f.slug];
+    const cardCls = 'film-card' + (isOpen ? '' : ' collapsed');
+    const chevCls = 'chevron' + (isOpen ? ' open' : '');
     const sum = TEST_SUMMARIES[f.slug];
     let summaryHtml = '';
     if (sum) {
-      const cls = sum.dead === 0 ? 'good' : 'bad';
       summaryHtml = '<div class="film-test-summary" style="background:' +
         (sum.dead === 0 ? '#1b5e20' : '#b71c1c') + '">' +
         '🔍 ' + sum.total + ' link • ✅ ' + sum.alive + ' • ❌ ' + sum.dead +
         '</div>';
     }
     return \`
-    <div class="film-card">
+    <div class="\${cardCls}">
       <div class="order-badge">#\${fi + 1}</div>
-      <div class="film-header">
+      <div class="film-header" onclick="toggleFilm('\${f.slug}')">
         <img src="\${f.poster}" onerror="this.style.background='#333'">
         <div class="film-info">
           <div class="name">\${f.name}</div>
           <div class="slug">\${f.slug} • \${f.episodes.length} tập</div>
         </div>
+        <div class="\${chevCls}">▶</div>
       </div>
       \${summaryHtml}
-      <div style="display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap">
+      <div class="action-row">
         <button class="btn-sm" style="background:#555;color:#fff;flex:0 0 auto" onclick="moveFilm(\${fi},-1)" \${fi===0?'disabled':''}>⬆️</button>
         <button class="btn-sm" style="background:#555;color:#fff;flex:0 0 auto" onclick="moveFilm(\${fi},1)" \${fi===FILMS.length-1?'disabled':''}>⬇️</button>
         <button class="btn-add btn-sm" style="flex:1" onclick="quickAddEp('\${f.slug}')">➕ Tập</button>
@@ -553,7 +569,7 @@ function renderFilms() {
         <button class="btn-edit btn-sm" style="flex:1" onclick="openFilmEdit('\${f.slug}')">✏️</button>
         <button class="btn-danger btn-sm" style="flex:1" onclick="delFilm('\${f.slug}','\${f.name.replace(/'/g,'')}')">🗑️</button>
       </div>
-      <div>
+      <div class="episode-list">
         \${f.episodes.map((ep, ei) => {
           const k = f.slug + '::' + ep.title;
           const tr = TEST_RESULTS[k];
@@ -591,7 +607,6 @@ async function testSeries(slug) {
   const oldText = btn.textContent;
   btn.disabled = true; btn.textContent = '⏳...';
 
-  // Đánh dấu tất cả tập là đang test
   film.episodes.forEach(ep => {
     TEST_RESULTS[slug + '::' + ep.title] = 'testing';
   });
@@ -604,7 +619,6 @@ async function testSeries(slug) {
 
     if (data.error) {
       toast('❌ ' + data.error);
-      // Xoá trạng thái testing
       film.episodes.forEach(ep => delete TEST_RESULTS[slug + '::' + ep.title]);
       renderFilms();
     } else {
@@ -691,7 +705,7 @@ async function addBatch() {
 // ===== THÊM 1 TẬP =====
 document.getElementById('epUrl').addEventListener('input', e => {
   const u = e.target.value;
-  const m = u.match(/TAP[_\s]?(\d+)/i) || u.match(/(?:tinhkhuc|cannha|mattroi|kb)(\d+)/i);
+  const m = u.match(/TAP[_\\s]?(\\d+)/i) || u.match(/(?:tinhkhuc|cannha|mattroi|kb)(\\d+)/i);
   const t = document.getElementById('epTitle');
   if (m && !t.value) t.value = 'Tập ' + m[1];
 });
@@ -828,6 +842,7 @@ async function delFilm(slug, name) {
       f.episodes.forEach(ep => delete TEST_RESULTS[slug + '::' + ep.title]);
     });
     delete TEST_SUMMARIES[slug];
+    delete EXPANDED[slug];
     loadFilms();
   }
   else alert('Lỗi: ' + await r.text());
