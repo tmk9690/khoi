@@ -34,12 +34,12 @@ export default {
       );
     }
 
-    // ==================== PUBLIC API (CHO ADD-ON) ====================
+    // ==================== PUBLIC API ====================
 
     if (url.pathname === '/manifest.json') {
       return Response.json({
         id: 'com.you.vtvgo',
-        version: '1.1.0',
+        version: '1.3.0',
         name: 'VTV GO',
         description: 'Thư viện phát VTV GO',
         resources: ['catalog', 'meta', 'stream'],
@@ -78,14 +78,20 @@ export default {
         const lib = await getLibrary();
         const film = lib[slug];
         if (!film) return Response.json({ meta: null }, { headers: CORS });
+
         const sorted = getSortedEpisodes(film);
         return Response.json({
           meta: {
             id: slug, type: 'series',
-            name: film.name, poster: film.poster,
+            name: film.name,
+            poster: film.poster,
             description: film.name,
             videos: sorted.map((ep, i) => ({
-              id: `${slug}:${i}`, title: ep.title, season: 1, episode: i + 1
+              id: `${slug}:${i}`,
+              title: ep.title,
+              season: 1,
+              episode: i + 1,
+              thumbnail: ep.thumb || film.poster
             }))
           }
         }, { headers: JSON_HEADERS });
@@ -123,7 +129,10 @@ export default {
         name: lib[slug].name,
         poster: lib[slug].poster,
         episodes: getSortedEpisodes(lib[slug]).map((ep, i) => ({
-          index: i, title: ep.title, url: ep.url
+          index: i,
+          title: ep.title,
+          url: ep.url,
+          thumb: ep.thumb || ''
         }))
       }));
       return Response.json({ films: result }, { headers: JSON_HEADERS });
@@ -133,12 +142,16 @@ export default {
       const slug = url.searchParams.get('slug');
       const epTitle = url.searchParams.get('title');
       const epUrl = url.searchParams.get('url');
+      const epThumb = url.searchParams.get('thumb') || '';
       if (!slug || !epTitle || !epUrl) return new Response('Thiếu slug/title/url', { status: 400 });
       const lib = await getLibrary();
       if (!lib[slug]) return new Response('Không tìm thấy phim', { status: 404 });
       if (lib[slug].episodes.some(e => e.title === epTitle))
         return new Response('Tập đã tồn tại', { status: 409 });
-      lib[slug].episodes.push({ title: epTitle, url: epUrl });
+
+      const newEp = { title: epTitle, url: epUrl };
+      if (epThumb.trim()) newEp.thumb = epThumb.trim();
+      lib[slug].episodes.push(newEp);
       await saveLibrary(lib);
       return Response.json({ ok: true, total: lib[slug].episodes.length }, { headers: JSON_HEADERS });
     }
@@ -162,6 +175,7 @@ export default {
       const oldTitle = url.searchParams.get('oldTitle');
       const newTitle = url.searchParams.get('title');
       const newUrl = url.searchParams.get('url');
+      const newThumb = url.searchParams.get('thumb');
       if (!slug || !oldTitle) return new Response('Thiếu thông tin', { status: 400 });
       const lib = await getLibrary();
       if (!lib[slug]) return new Response('Không tìm thấy phim', { status: 404 });
@@ -169,6 +183,10 @@ export default {
       if (!ep) return new Response('Không tìm thấy tập', { status: 404 });
       if (newTitle) ep.title = newTitle;
       if (newUrl) ep.url = newUrl;
+      if (newThumb !== null && newThumb !== undefined) {
+        if (newThumb.trim() === '') delete ep.thumb;
+        else ep.thumb = newThumb.trim();
+      }
       await saveLibrary(lib);
       return Response.json({ ok: true, episode: ep }, { headers: JSON_HEADERS });
     }
@@ -235,7 +253,6 @@ export default {
       return Response.json({ ok: true }, { headers: JSON_HEADERS });
     }
 
-    // ===== TEST LINK 1 LẺ =====
     if (url.pathname === '/admin/test-link' && url.searchParams.get('key') === ADMIN_KEY) {
       const target = url.searchParams.get('url');
       if (!target) return Response.json({ ok: false, error: 'Thiếu url' }, { headers: CORS });
@@ -251,7 +268,6 @@ export default {
       }
     }
 
-    // ===== TEST TẤT CẢ LINK CỦA 1 PHIM =====
     if (url.pathname === '/admin/test-series' && url.searchParams.get('key') === ADMIN_KEY) {
       const slug = url.searchParams.get('slug');
       if (!slug) return Response.json({ error: 'Thiếu slug' }, { headers: CORS });
@@ -261,7 +277,7 @@ export default {
       if (!film) return Response.json({ error: 'Không tìm thấy phim' }, { headers: CORS });
 
       const eps = getSortedEpisodes(film);
-      const batch = eps.slice(0, 40); // Giới hạn 40 link (dưới 50 subrequest của Cloudflare Free)
+      const batch = eps.slice(0, 40);
 
       const results = await Promise.all(batch.map(async (ep) => {
         try {
@@ -270,24 +286,16 @@ export default {
           const res = await fetch(ep.url, { method: 'GET', signal: controller.signal });
           clearTimeout(t);
           return {
-            title: ep.title,
-            url: ep.url,
-            ok: res.ok && res.status < 400,
-            status: res.status
+            title: ep.title, url: ep.url,
+            ok: res.ok && res.status < 400, status: res.status
           };
         } catch (e) {
-          return {
-            title: ep.title,
-            url: ep.url,
-            ok: false,
-            error: e.message
-          };
+          return { title: ep.title, url: ep.url, ok: false, error: e.message };
         }
       }));
 
       return Response.json({
-        slug,
-        name: film.name,
+        slug, name: film.name,
         total: results.length,
         alive: results.filter(r => r.ok).length,
         dead: results.filter(r => !r.ok).length,
@@ -295,28 +303,77 @@ export default {
       }, { headers: JSON_HEADERS });
     }
 
-    // ===== ADD BATCH =====
+    // ===== ADD BATCH NÂNG CAO (hỗ trợ title + url + thumb) =====
     if (url.pathname === '/admin/add-batch' && url.searchParams.get('key') === ADMIN_KEY) {
       const slug = url.searchParams.get('slug');
       const startNum = parseInt(url.searchParams.get('start') || '1', 10);
-      let urls;
-      try { urls = await request.json(); }
+      let lines;
+      try { lines = await request.json(); }
       catch { return new Response('JSON không hợp lệ', { status: 400 }); }
-      if (!slug || !Array.isArray(urls)) return new Response('Thiếu slug hoặc urls', { status: 400 });
+      if (!slug || !Array.isArray(lines)) return new Response('Thiếu slug hoặc lines', { status: 400 });
 
       const lib = await getLibrary();
       if (!lib[slug]) return new Response('Không tìm thấy phim', { status: 404 });
 
       const existing = new Set(lib[slug].episodes.map(e => e.title));
       const added = [], skipped = [];
+      let autoIndex = startNum;
 
-      urls.forEach((u, i) => {
-        const cleanUrl = (u || '').trim();
-        if (!cleanUrl) return;
-        const title = `Tập ${startNum + i}`;
-        if (existing.has(title)) { skipped.push(title); return; }
-        lib[slug].episodes.push({ title, url: cleanUrl });
+      lines.forEach((line) => {
+        if (!line || typeof line !== 'string') return;
+        const raw = line.trim();
+        if (!raw) return;
+
+        // Tách theo dấu | (tối đa 3 phần)
+        const parts = raw.split('|').map(p => p.trim()).filter(Boolean);
+
+        let title = null, epUrl = null, epThumb = '';
+
+        // Nhận diện: phần đầu có phải URL không?
+        const firstIsUrl = /^https?:\/\//i.test(parts[0]);
+
+        if (parts.length === 1) {
+          // Chỉ 1 phần → phải là URL
+          if (!firstIsUrl) return; // bỏ qua dòng không hợp lệ
+          epUrl = parts[0];
+          title = `Tập ${autoIndex}`;
+        } else if (parts.length === 2) {
+          if (firstIsUrl) {
+            // url|thumb
+            epUrl = parts[0];
+            epThumb = parts[1];
+            title = `Tập ${autoIndex}`;
+          } else {
+            // title|url
+            title = parts[0];
+            epUrl = parts[1];
+          }
+        } else {
+          // 3 phần trở lên
+          if (firstIsUrl) {
+            // url|thumb|... (bỏ phần thừa)
+            epUrl = parts[0];
+            epThumb = parts[1];
+            title = `Tập ${autoIndex}`;
+          } else {
+            // title|url|thumb
+            title = parts[0];
+            epUrl = parts[1];
+            epThumb = parts[2] || '';
+          }
+        }
+
+        if (!epUrl || !/^https?:\/\//i.test(epUrl)) return; // bỏ qua dòng không có URL hợp lệ
+        if (!title) title = `Tập ${autoIndex}`;
+
+        if (existing.has(title)) { skipped.push(title); autoIndex++; return; }
+
+        const ep = { title, url: epUrl };
+        if (epThumb && /^https?:\/\//i.test(epThumb)) ep.thumb = epThumb;
+        lib[slug].episodes.push(ep);
         added.push(title);
+        existing.add(title);
+        autoIndex++;
       });
 
       await saveLibrary(lib);
@@ -384,6 +441,7 @@ button:disabled{opacity:.4;cursor:not-allowed}
 .ep-row.dead{background:#4a1515;border:1px solid #e53935}
 .ep-row.alive{background:#1a3d1a;border:1px solid #43a047}
 .ep-row.testing{background:#3d3d1a;border:1px solid #ffb300}
+.ep-thumb{width:40px;height:56px;object-fit:cover;border-radius:6px;flex-shrink:0;background:#333}
 .ep-row .ep-title{flex:1;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ep-row .ep-actions{display:flex;gap:4px;flex-wrap:nowrap}
 .ep-row button{padding:6px 8px;font-size:14px;border-radius:6px;min-width:34px}
@@ -409,6 +467,7 @@ button:disabled{opacity:.4;cursor:not-allowed}
 .batch-info{background:#0d47a1;padding:8px;border-radius:8px;font-size:13px;margin-top:6px}
 .film-test-summary{background:#0d47a1;padding:8px;border-radius:8px;font-size:12px;margin-bottom:8px}
 .action-row{display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap}
+.batch-hint{font-size:11px;color:#aaa;line-height:1.5;margin-top:4px}
 </style></head><body>
 
 <h1>📺 Quản lý VTV GO</h1>
@@ -427,16 +486,22 @@ button:disabled{opacity:.4;cursor:not-allowed}
   <select id="epSlug"></select>
   <input id="epTitle" placeholder="Tập 35">
   <input id="epUrl" placeholder="Dán link .m3u8 vào đây">
+  <input id="epThumb" placeholder="Thumbnail URL (tùy chọn, bỏ trống = dùng poster)">
   <button class="btn-primary" onclick="addEp()">Thêm tập</button>
   <div id="epMsg" class="msg"></div>
 
-  <h2>📚 Thêm hàng loạt (Batch)</h2>
+  <h2>📚 Thêm hàng loạt (Batch nâng cao)</h2>
   <select id="batchSlug"></select>
   <div style="display:flex;gap:8px;align-items:center">
     <input id="batchStart" type="number" placeholder="Tập bắt đầu" value="1" style="flex:1">
     <div style="flex:0 0 auto;font-size:13px;color:#aaa" id="batchCount">0 dòng</div>
   </div>
-  <textarea id="batchUrls" rows="8" placeholder="Dán mỗi dòng 1 link m3u8&#10;https://...mp4/index.m3u8&#10;https://...mp4/index.m3u8&#10;..."></textarea>
+  <textarea id="batchUrls" rows="10" placeholder="Mỗi dòng 1 tập. Các định dạng được hỗ trợ:&#10;&#10;1) Chỉ link (tên tự động):&#10;https://.../tap35.mp4/index.m3u8&#10;&#10;2) Link | Thumb:&#10;https://.../tap35.mp4/index.m3u8|https://.../thumb35.jpg&#10;&#10;3) Tên | Link:&#10;Tập 35 - Khởi đầu|https://.../tap35.mp4/index.m3u8&#10;&#10;4) Tên | Link | Thumb:&#10;Tập 35 - Khởi đầu|https://.../tap35.mp4/index.m3u8|https://.../thumb35.jpg"></textarea>
+  <div class="batch-hint">
+    💡 Tên tự động: nếu không nhập tên, hệ thống dùng <b>Tập {số bắt đầu + thứ tự}</b>.<br>
+    💡 Nếu phần đầu là link → tự nhận diện không có tên riêng.<br>
+    💡 Dòng không hợp lệ (thiếu link) sẽ bị bỏ qua.
+  </div>
   <div class="batch-info" id="batchPreview">Chưa có link</div>
   <button class="btn-primary" onclick="addBatch()">Thêm hàng loạt</button>
   <div id="batchMsg" class="msg"></div>
@@ -455,6 +520,8 @@ button:disabled{opacity:.4;cursor:not-allowed}
   <label style="font-size:13px;color:#aaa">Tiêu đề</label><input id="editEpTitle">
   <label style="font-size:13px;color:#aaa">Link m3u8</label>
   <textarea id="editEpUrl" rows="3" style="resize:vertical"></textarea>
+  <label style="font-size:13px;color:#aaa">Thumbnail URL (tùy chọn — để trống = dùng poster phim)</label>
+  <input id="editEpThumb" placeholder="https://...thumb.jpg">
   <div style="display:flex;gap:8px;margin-top:10px">
     <button class="btn-primary" style="flex:1" onclick="saveEpEdit()">Lưu</button>
     <button class="btn-danger" style="flex:1" onclick="closeModal('editEpModal')">Huỷ</button>
@@ -577,17 +644,20 @@ function renderFilms() {
           if (tr === 'testing') { cls += ' testing'; statusHtml = '<span class="ep-status" style="background:#ffb300;color:#000">⏳</span>'; }
           else if (tr && tr.ok) { cls += ' alive'; statusHtml = '<span class="ep-status ok">✅ ' + tr.status + '</span>'; }
           else if (tr && !tr.ok) { cls += ' dead'; statusHtml = '<span class="ep-status fail">❌ ' + (tr.status || 'LỖI') + '</span>'; }
+
+          const thumbSrc = ep.thumb || f.poster || '';
           return \`
           <div class="\${cls}">
             <div style="display:flex;flex-direction:column;gap:2px;flex-shrink:0">
               <button style="padding:3px 6px;font-size:11px;background:#555;color:#fff;border-radius:4px" onclick="moveEp('\${f.slug}',\${ei},-1)" \${ei===0?'disabled':''}>▲</button>
               <button style="padding:3px 6px;font-size:11px;background:#555;color:#fff;border-radius:4px" onclick="moveEp('\${f.slug}',\${ei},1)" \${ei===f.episodes.length-1?'disabled':''}>▼</button>
             </div>
+            \${thumbSrc ? '<img class="ep-thumb" src="' + thumbSrc + '" onerror="this.style.background=\\'#333\\'">' : '<div class="ep-thumb"></div>'}
             <div class="ep-title">\${ep.title}</div>
             \${statusHtml}
             <div class="ep-actions">
               <button class="btn-copy" onclick="copyText('\${ep.url.replace(/'/g,"\\\\'")}')">📋</button>
-              <button class="btn-edit" onclick="openEpEdit('\${f.slug}','\${ep.title}','\${ep.url.replace(/'/g,"\\\\'")}')">✏️</button>
+              <button class="btn-edit" onclick="openEpEdit('\${f.slug}','\${ep.title}','\${ep.url.replace(/'/g,"\\\\'")}','\${(ep.thumb||'').replace(/'/g,"\\\\'")}')">✏️</button>
               <button class="btn-danger" onclick="delEp('\${f.slug}','\${ep.title}')">🗑️</button>
             </div>
           </div>
@@ -628,9 +698,7 @@ async function testSeries(slug) {
         };
       });
       TEST_SUMMARIES[slug] = {
-        total: data.total,
-        alive: data.alive,
-        dead: data.dead
+        total: data.total, alive: data.alive, dead: data.dead
       };
       toast('✅ ' + data.name + ': ' + data.alive + '/' + data.total + ' link sống');
     }
@@ -642,25 +710,91 @@ async function testSeries(slug) {
   renderFilms();
 }
 
-// ===== BATCH ADD =====
+// ===== BATCH ADD NÂNG CAO =====
 const batchUrls = document.getElementById('batchUrls');
 const batchStart = document.getElementById('batchStart');
 const batchPreview = document.getElementById('batchPreview');
 const batchCount = document.getElementById('batchCount');
 
+// Phân tích 1 dòng batch để đếm và preview
+function analyzeBatchLine(line) {
+  const raw = (line || '').trim();
+  if (!raw) return null;
+  const parts = raw.split('|').map(p => p.trim()).filter(Boolean);
+  if (!parts.length) return null;
+
+  const firstIsUrl = /^https?:\\/\\//i.test(parts[0]);
+  let title = null, url = null, thumb = '';
+
+  if (parts.length === 1) {
+    if (!firstIsUrl) return null;
+    url = parts[0];
+    title = null; // auto
+  } else if (parts.length === 2) {
+    if (firstIsUrl) {
+      url = parts[0];
+      thumb = parts[1];
+      title = null;
+    } else {
+      title = parts[0];
+      url = parts[1];
+    }
+  } else {
+    if (firstIsUrl) {
+      url = parts[0];
+      thumb = parts[1];
+      title = null;
+    } else {
+      title = parts[0];
+      url = parts[1];
+      thumb = parts[2] || '';
+    }
+  }
+
+  if (!url || !/^https?:\\/\\//i.test(url)) return null;
+  return { title, url, thumb };
+}
+
 function updateBatchPreview() {
-  const lines = batchUrls.value.split('\\n').map(l => l.trim()).filter(Boolean);
+  const rawLines = batchUrls.value.split('\\n').map(l => l.trim()).filter(Boolean);
   const start = parseInt(batchStart.value, 10) || 1;
-  batchCount.textContent = lines.length + ' dòng';
-  if (!lines.length) {
+  batchCount.textContent = rawLines.length + ' dòng';
+
+  if (!rawLines.length) {
     batchPreview.textContent = 'Chưa có link';
     return;
   }
-  const end = start + lines.length - 1;
-  batchPreview.innerHTML =
-    '📌 Sẽ thêm <b>' + lines.length + '</b> tập: ' +
-    '<b>Tập ' + start + '</b> → <b>Tập ' + end + '</b><br>' +
-    '<span style="font-size:11px;color:#aaa">Bỏ qua nếu tiêu đề đã tồn tại</span>';
+
+  let valid = 0, invalid = 0, withTitle = 0, withThumb = 0;
+  let autoIndex = start;
+  let autoEnd = start;
+
+  rawLines.forEach(line => {
+    const parsed = analyzeBatchLine(line);
+    if (!parsed) { invalid++; return; }
+    valid++;
+    if (parsed.title) withTitle++;
+    else autoIndex++;
+    if (parsed.thumb) withThumb++;
+  });
+
+  autoEnd = start + (valid - withTitle) - 1;
+  const endAll = start + valid - 1;
+
+  let html = '📌 <b>' + valid + '</b> tập hợp lệ';
+  if (invalid > 0) html += ' • <span style="color:#ff8a80">' + invalid + ' dòng lỗi (bỏ qua)</span>';
+
+  if (withTitle > 0 && withTitle === valid) {
+    html += ' • <span style="color:#81c784">tất cả có tên riêng</span>';
+  } else if (withTitle === 0) {
+    html += ' • tên tự động: <b>Tập ' + start + '</b> → <b>Tập ' + endAll + '</b>';
+  } else {
+    html += ' • <b>' + withTitle + '</b> có tên riêng • <b>' + (valid - withTitle) + '</b> tên tự động: <b>Tập ' + start + '</b> → <b>Tập ' + autoEnd + '</b>';
+  }
+
+  if (withThumb > 0) html += '<br><span style="color:#81c784">🖼 ' + withThumb + ' tập có thumbnail riêng</span>';
+
+  batchPreview.innerHTML = html;
 }
 
 batchUrls.addEventListener('input', updateBatchPreview);
@@ -669,17 +803,17 @@ batchStart.addEventListener('input', updateBatchPreview);
 async function addBatch() {
   const slug = document.getElementById('batchSlug').value;
   const start = parseInt(batchStart.value, 10) || 1;
-  const lines = batchUrls.value.split('\\n').map(l => l.trim()).filter(Boolean);
-  if (!slug || !lines.length) return show('batchMsg', 'Thiếu phim hoặc link', false);
+  const rawLines = batchUrls.value.split('\\n').map(l => l.trim()).filter(Boolean);
+  if (!slug || !rawLines.length) return show('batchMsg', 'Thiếu phim hoặc link', false);
 
-  show('batchMsg', '⏳ Đang thêm ' + lines.length + ' tập...', true);
+  show('batchMsg', '⏳ Đang thêm ' + rawLines.length + ' dòng...', true);
   try {
     const r = await fetch('/admin/add-batch?key=' + encodeURIComponent(KEY)
       + '&slug=' + encodeURIComponent(slug)
       + '&start=' + start, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(lines)
+      body: JSON.stringify(rawLines)
     });
     const data = await r.json();
     if (r.ok) {
@@ -714,17 +848,21 @@ async function addEp() {
   const slug = document.getElementById('epSlug').value;
   const title = document.getElementById('epTitle').value.trim();
   const u = document.getElementById('epUrl').value.trim();
+  const thumb = document.getElementById('epThumb').value.trim();
   if (!slug || !title || !u) return show('epMsg', 'Thiếu thông tin', false);
   try {
-    const r = await fetch('/admin/add-episode?key=' + encodeURIComponent(KEY)
+    let api = '/admin/add-episode?key=' + encodeURIComponent(KEY)
       + '&slug=' + encodeURIComponent(slug)
       + '&title=' + encodeURIComponent(title)
-      + '&url=' + encodeURIComponent(u));
+      + '&url=' + encodeURIComponent(u);
+    if (thumb) api += '&thumb=' + encodeURIComponent(thumb);
+    const r = await fetch(api);
     const txt = await r.text();
     show('epMsg', r.ok ? '✅ Đã thêm' : '❌ ' + txt, r.ok);
     if (r.ok) {
       document.getElementById('epUrl').value = '';
       document.getElementById('epTitle').value = '';
+      document.getElementById('epThumb').value = '';
       loadFilms();
     }
   } catch (e) { show('epMsg', 'Lỗi: ' + e.message, false); }
@@ -746,11 +884,12 @@ async function delEp(slug, title) {
   else alert('Lỗi: ' + await r.text());
 }
 
-function openEpEdit(slug, title, url) {
+function openEpEdit(slug, title, url, thumb) {
   document.getElementById('editEpSlug').value = slug;
   document.getElementById('editEpOldTitle').value = title;
   document.getElementById('editEpTitle').value = title;
   document.getElementById('editEpUrl').value = url;
+  document.getElementById('editEpThumb').value = thumb || '';
   document.getElementById('editEpMsg').className = 'msg';
   document.getElementById('editEpModal').classList.add('show');
 }
@@ -760,13 +899,15 @@ async function saveEpEdit() {
   const oldTitle = document.getElementById('editEpOldTitle').value;
   const title = document.getElementById('editEpTitle').value.trim();
   const url = document.getElementById('editEpUrl').value.trim();
+  const thumb = document.getElementById('editEpThumb').value.trim();
   if (!title || !url) return show('editEpMsg', 'Thiếu thông tin', false);
   try {
     const r = await fetch('/admin/edit-episode?key=' + encodeURIComponent(KEY)
       + '&slug=' + encodeURIComponent(slug)
       + '&oldTitle=' + encodeURIComponent(oldTitle)
       + '&title=' + encodeURIComponent(title)
-      + '&url=' + encodeURIComponent(url));
+      + '&url=' + encodeURIComponent(url)
+      + '&thumb=' + encodeURIComponent(thumb));
     const txt = await r.text();
     if (r.ok) {
       delete TEST_RESULTS[slug + '::' + oldTitle];
